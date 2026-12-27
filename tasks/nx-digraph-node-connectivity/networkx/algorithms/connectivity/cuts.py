@@ -294,7 +294,15 @@ def minimum_st_node_cut(G, s, t, flow_func=None, auxiliary=None, residual=None):
     mapping = H.graph.get("mapping", None)
     if mapping is None:
         raise nx.NetworkXError("Invalid auxiliary digraph.")
-    if G.has_edge(s, t) or G.has_edge(t, s):
+    if s not in G:
+        raise nx.NetworkXError(f"node {s} not in graph")
+    if t not in G:
+        raise nx.NetworkXError(f"node {t} not in graph")
+    if s == t:
+        raise nx.NetworkXError("source and target must be different nodes")
+    # Only an arc from s to t prevents separating s from t: for digraphs
+    # an arc from t to s is irrelevant.
+    if G.has_edge(s, t):
         return set()
     kwargs = {"flow_func": flow_func, "residual": residual, "auxiliary": H}
 
@@ -416,16 +424,30 @@ def minimum_node_cut(G, s=None, t=None, flow_func=None):
     if G.is_directed():
         if not nx.is_weakly_connected(G):
             raise nx.NetworkXError("Input graph is not connected")
+        # A weakly but not strongly connected digraph is disconnected by
+        # the empty set of nodes.
+        if not nx.is_strongly_connected(G):
+            return set()
         iter_func = itertools.permutations
 
         def neighbors(v):
-            return itertools.chain.from_iterable([G.predecessors(v), G.successors(v)])
+            return set(G.predecessors(v)) | set(G.successors(v))
+
+        def degree_bound(v):
+            succ = set(G.successors(v)) - {v}
+            pred = set(G.predecessors(v)) - {v}
+            return min(len(succ), len(pred))
 
     else:
         if not nx.is_connected(G):
             raise nx.NetworkXError("Input graph is not connected")
         iter_func = itertools.combinations
-        neighbors = G.neighbors
+
+        def neighbors(v):
+            return set(G[v])
+
+        def degree_bound(v):
+            return len(set(G[v]) - {v})
 
     # Reuse the auxiliary digraph and the residual network.
     H = build_auxiliary_node_connectivity(G)
@@ -433,17 +455,25 @@ def minimum_node_cut(G, s=None, t=None, flow_func=None):
     kwargs = {"flow_func": flow_func, "auxiliary": H, "residual": R}
 
     # Choose a node with minimum degree.
-    v = min(G, key=G.degree)
+    v = min(G, key=degree_bound)
     # Initial node cutset is all neighbors of the node with minimum degree.
-    min_cut = set(G[v])
-    # Compute st node cuts between v and all its non-neighbors nodes in G.
-    for w in set(G) - set(neighbors(v)) - {v}:
-        this_cut = minimum_st_node_cut(G, v, w, **kwargs)
-        if len(min_cut) >= len(this_cut):
-            min_cut = this_cut
+    min_cut = neighbors(v) - {v}
+    # Compute st node cuts between v and all nodes it is not adjacent to.
+    # For digraphs both orientations are needed.
+    for w in G:
+        if w == v:
+            continue
+        if not G.has_edge(v, w):
+            this_cut = minimum_st_node_cut(G, v, w, **kwargs)
+            if len(min_cut) >= len(this_cut):
+                min_cut = this_cut
+        if G.is_directed() and not G.has_edge(w, v):
+            this_cut = minimum_st_node_cut(G, w, v, **kwargs)
+            if len(min_cut) >= len(this_cut):
+                min_cut = this_cut
     # Also for non adjacent pairs of neighbors of v.
-    for x, y in iter_func(neighbors(v), 2):
-        if y in G[x]:
+    for x, y in iter_func(list(neighbors(v) - {v}), 2):
+        if G.has_edge(x, y):
             continue
         this_cut = minimum_st_node_cut(G, x, y, **kwargs)
         if len(min_cut) >= len(this_cut):

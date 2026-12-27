@@ -184,6 +184,13 @@ def local_node_connectivity(
     if flow_func is None:
         flow_func = default_flow_func
 
+    if s not in G:
+        raise nx.NetworkXError(f"node {s} not in graph")
+    if t not in G:
+        raise nx.NetworkXError(f"node {t} not in graph")
+    if s == t:
+        raise nx.NetworkXError("source and target must be different nodes")
+
     if auxiliary is None:
         H = build_auxiliary_node_connectivity(G)
     else:
@@ -308,36 +315,58 @@ def node_connectivity(G, s=None, t=None, flow_func=None):
 
     # Global node connectivity
     if G.is_directed():
-        if not nx.is_weakly_connected(G):
+        # A digraph is disconnected (node connectivity 0) unless it is
+        # strongly connected.
+        if not nx.is_strongly_connected(G):
             return 0
         iter_func = itertools.permutations
+
         # It is necessary to consider both predecessors
         # and successors for directed graphs
-
         def neighbors(v):
-            return itertools.chain.from_iterable([G.predecessors(v), G.successors(v)])
+            return set(G.predecessors(v)) | set(G.successors(v))
+
+        def degree_bound(v):
+            # Removing the successors (predecessors) of v isolates v from the
+            # nodes it cannot reach (that cannot reach it).
+            succ = set(G.successors(v)) - {v}
+            pred = set(G.predecessors(v)) - {v}
+            return min(len(succ), len(pred))
 
     else:
         if not nx.is_connected(G):
             return 0
         iter_func = itertools.combinations
-        neighbors = G.neighbors
+
+        def neighbors(v):
+            return set(G[v])
+
+        def degree_bound(v):
+            return len(set(G[v]) - {v})
 
     # Reuse the auxiliary digraph and the residual network
     H = build_auxiliary_node_connectivity(G)
     R = build_residual_network(H, "capacity")
     kwargs = {"flow_func": flow_func, "auxiliary": H, "residual": R}
 
-    # Pick a node with minimum degree
-    # Node connectivity is bounded by degree.
-    v, K = min(G.degree(), key=itemgetter(1))
-    # compute local node connectivity with all its non-neighbors nodes
-    for w in set(G) - set(neighbors(v)) - {v}:
-        kwargs["cutoff"] = K
-        K = min(K, local_node_connectivity(G, v, w, **kwargs))
+    # Pick a node with minimum degree (self-loops and parallel edges are
+    # ignored). Node connectivity is bounded by its degree.
+    v = min(G, key=degree_bound)
+    K = degree_bound(v)
+    # Compute local node connectivity between v and every node it is not
+    # adjacent to. For digraphs both orientations are needed.
+    for w in G:
+        if w == v:
+            continue
+        if not G.has_edge(v, w):
+            kwargs["cutoff"] = K
+            K = min(K, local_node_connectivity(G, v, w, **kwargs))
+        if G.is_directed() and not G.has_edge(w, v):
+            kwargs["cutoff"] = K
+            K = min(K, local_node_connectivity(G, w, v, **kwargs))
     # Also for non adjacent pairs of neighbors of v
-    for x, y in iter_func(neighbors(v), 2):
-        if y in G[x]:
+    for x, y in iter_func(list(neighbors(v) - {v}), 2):
+        if G.has_edge(x, y):
             continue
         kwargs["cutoff"] = K
         K = min(K, local_node_connectivity(G, x, y, **kwargs))
