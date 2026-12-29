@@ -49,6 +49,9 @@ def group_betweenness_centrality(G, C, normalized=True, weight=None, endpoints=F
     normalized : bool, optional (default=True)
       If True, group betweenness is normalized by `1/((|V|-|C|)(|V|-|C|-1))`
       where `|V|` is the number of nodes in G and `|C|` is the number of nodes in C.
+      If `endpoints` is True it is normalized by `1/(|V|(|V|-1))` instead.
+      For undirected graphs these are the numbers of ordered pairs, which is
+      twice the number of undirected pairs counted in the sum.
 
     weight : None or string, optional (default=None)
       If None, all edge weights are considered equal.
@@ -56,7 +59,8 @@ def group_betweenness_centrality(G, C, normalized=True, weight=None, endpoints=F
       The weight of an edge is treated as the length or distance between the two sides.
 
     endpoints : bool, optional (default=False)
-      If True include the endpoints in the shortest path counts.
+      If True include the endpoints in the shortest path counts, i.e. the
+      sum also runs over pairs $(s, t)$ where $s$ or $t$ is in $C$.
 
     Raises
     ------
@@ -76,8 +80,10 @@ def group_betweenness_centrality(G, C, normalized=True, weight=None, endpoints=F
     Notes
     -----
     Group betweenness centrality is described in [1]_ and its importance discussed in [3]_.
-    The initial implementation of the algorithm is mentioned in [2]_. This function uses
-    an improved algorithm presented in [4]_.
+    The initial implementation of the algorithm is mentioned in [2]_. This function
+    computes, for every source, the shortest paths that avoid the group in the
+    shortest-path DAG, so the result does not depend on the order of the group nodes.
+    An improved algorithm for successive groups is presented in [4]_.
 
     The number of nodes in the group must be a maximum of n - 2 where `n`
     is the total number of nodes in the graph.
@@ -124,68 +130,39 @@ def group_betweenness_centrality(G, C, normalized=True, weight=None, endpoints=F
     if set_v - G.nodes:  # element(s) of C not in G
         raise nx.NodeNotFound(f"The node(s) {set_v - G.nodes} are in C but not in G.")
 
-    # pre-processing
-    PB, sigma, D = _group_preprocessing(G, set_v, weight)
+    # pre-processing: the shortest-path DAG rooted at every source
+    if weight is None:  # use BFS
+        sssp = {s: _single_source_shortest_path_basic(G, s) for s in G}
+    else:  # use Dijkstra's algorithm
+        sssp = {s: _single_source_dijkstra_path_basic(G, s, weight) for s in G}
 
     # the algorithm for each group
     for group in C:
         group = set(group)  # set of nodes in group
-        # initialize the matrices of the sigma and the PB
         GBC_group = 0
-        sigma_m = deepcopy(sigma)
-        PB_m = deepcopy(PB)
-        sigma_m_v = deepcopy(sigma_m)
-        PB_m_v = deepcopy(PB_m)
-        for v in group:
-            GBC_group += PB_m[v][v]
-            for x in group:
-                for y in group:
-                    dxvy = 0
-                    dxyv = 0
-                    dvxy = 0
-                    if not (
-                        sigma_m[x][y] == 0 or sigma_m[x][v] == 0 or sigma_m[v][y] == 0
-                    ):
-                        if D[x][v] == D[x][y] + D[y][v]:
-                            dxyv = sigma_m[x][y] * sigma_m[y][v] / sigma_m[x][v]
-                        if D[x][y] == D[x][v] + D[v][y]:
-                            dxvy = sigma_m[x][v] * sigma_m[v][y] / sigma_m[x][y]
-                        if D[v][y] == D[v][x] + D[x][y]:
-                            dvxy = sigma_m[v][x] * sigma[x][y] / sigma[v][y]
-                    sigma_m_v[x][y] = sigma_m[x][y] * (1 - dxvy)
-                    PB_m_v[x][y] = PB_m[x][y] - PB_m[x][y] * dxvy
-                    if y != v:
-                        PB_m_v[x][y] -= PB_m[x][v] * dxyv
-                    if x != v:
-                        PB_m_v[x][y] -= PB_m[v][y] * dvxy
-            sigma_m, sigma_m_v = sigma_m_v, sigma_m
-            PB_m, PB_m_v = PB_m_v, PB_m
-
-        # endpoints
-        v, c = len(G), len(group)
-        if not endpoints:
-            scale = 0
-            # if the graph is connected then subtract the endpoints from
-            # the count for all the nodes in the graph. else count how many
-            # nodes are connected to the group's nodes and subtract that.
-            if nx.is_directed(G):
-                if nx.is_strongly_connected(G):
-                    scale = c * (2 * v - c - 1)
-            elif nx.is_connected(G):
-                scale = c * (2 * v - c - 1)
-            if scale == 0:
-                for group_node1 in group:
-                    for node in D[group_node1]:
-                        if node != group_node1:
-                            if node in group:
-                                scale += 1
-                            else:
-                                scale += 2
-            GBC_group -= scale
+        for s, (S, P, sigma, _) in sssp.items():
+            if not endpoints and s in group:
+                continue
+            # count the shortest paths from s that avoid every group node.
+            # S is ordered by distance from s, so predecessors come first.
+            # Seed with sigma[s] since the Dijkstra variant counts s twice.
+            avoid = {s: 0 if s in group else sigma[s]}
+            for w in S[1:]:
+                avoid[w] = 0 if w in group else sum(avoid[u] for u in P[w])
+            # only nodes reachable from s are in S, so pairs without a
+            # path contribute nothing
+            for t in S[1:]:
+                if not endpoints and t in group:
+                    continue
+                GBC_group += 1 - avoid[t] / sigma[t]
 
         # normalized
+        v, c = len(G), len(group)
         if normalized:
-            scale = 1 / ((v - c) * (v - c - 1))
+            if endpoints:
+                scale = 1 / (v * (v - 1))
+            else:
+                scale = 1 / ((v - c) * (v - c - 1))
             GBC_group *= scale
 
         # If undirected than count only the undirected edges
