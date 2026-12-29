@@ -294,7 +294,7 @@ def minimum_st_node_cut(G, s, t, flow_func=None, auxiliary=None, residual=None):
     mapping = H.graph.get("mapping", None)
     if mapping is None:
         raise nx.NetworkXError("Invalid auxiliary digraph.")
-    if G.has_edge(s, t) or G.has_edge(t, s):
+    if G.has_edge(s, t) or (not G.is_directed() and G.has_edge(t, s)):
         return set()
     kwargs = {"flow_func": flow_func, "residual": residual, "auxiliary": H}
 
@@ -416,16 +416,23 @@ def minimum_node_cut(G, s=None, t=None, flow_func=None):
     if G.is_directed():
         if not nx.is_weakly_connected(G):
             raise nx.NetworkXError("Input graph is not connected")
+        # A digraph that is not strongly connected has an empty node cut.
+        if not nx.is_strongly_connected(G):
+            return set()
         iter_func = itertools.permutations
 
         def neighbors(v):
-            return itertools.chain.from_iterable([G.predecessors(v), G.successors(v)])
+            # Predecessors and successors, without duplicates and self-loops
+            nbrs = itertools.chain(G.predecessors(v), G.successors(v))
+            return [u for u in dict.fromkeys(nbrs) if u != v]
 
     else:
         if not nx.is_connected(G):
             raise nx.NetworkXError("Input graph is not connected")
         iter_func = itertools.combinations
-        neighbors = G.neighbors
+
+        def neighbors(v):
+            return [u for u in G.neighbors(v) if u != v]
 
     # Reuse the auxiliary digraph and the residual network.
     H = build_auxiliary_node_connectivity(G)
@@ -435,14 +442,18 @@ def minimum_node_cut(G, s=None, t=None, flow_func=None):
     # Choose a node with minimum degree.
     v = min(G, key=G.degree)
     # Initial node cutset is all neighbors of the node with minimum degree.
-    min_cut = set(G[v])
+    min_cut = set(neighbors(v))
     # Compute st node cuts between v and all its non-neighbors nodes in G.
-    for w in set(G) - set(neighbors(v)) - {v}:
-        this_cut = minimum_st_node_cut(G, v, w, **kwargs)
-        if len(min_cut) >= len(this_cut):
-            min_cut = this_cut
+    # For digraphs both orderings (v, w) and (w, v) are needed, each one
+    # restricted to the pairs that are not joined by an arc in that direction.
+    if G.is_directed():
+        pairs = [(v, w) for w in G if w != v and not G.has_edge(v, w)]
+        pairs += [(w, v) for w in G if w != v and not G.has_edge(w, v)]
+    else:
+        pairs = [(v, w) for w in set(G) - set(neighbors(v)) - {v}]
     # Also for non adjacent pairs of neighbors of v.
-    for x, y in iter_func(neighbors(v), 2):
+    pairs += iter_func(neighbors(v), 2)
+    for x, y in pairs:
         if y in G[x]:
             continue
         this_cut = minimum_st_node_cut(G, x, y, **kwargs)
