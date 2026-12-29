@@ -3,7 +3,6 @@ Flow based connectivity algorithms
 """
 
 import itertools
-from operator import itemgetter
 
 import networkx as nx
 
@@ -308,40 +307,82 @@ def node_connectivity(G, s=None, t=None, flow_func=None):
 
     # Global node connectivity
     if G.is_directed():
-        if not nx.is_weakly_connected(G):
+        # A digraph that is not strongly connected can be separated without
+        # removing any node.
+        if not nx.is_strongly_connected(G):
             return 0
-        iter_func = itertools.permutations
-        # It is necessary to consider both predecessors
-        # and successors for directed graphs
+        return _digraph_node_connectivity(G, flow_func=flow_func)
 
-        def neighbors(v):
-            return itertools.chain.from_iterable([G.predecessors(v), G.successors(v)])
+    if not nx.is_connected(G):
+        return 0
 
-    else:
-        if not nx.is_connected(G):
-            return 0
-        iter_func = itertools.combinations
-        neighbors = G.neighbors
+    # Simple neighborhoods: self-loops and parallel edges do not affect
+    # node connectivity.
+    def neighbors(v):
+        return [u for u in G.neighbors(v) if u != v]
 
     # Reuse the auxiliary digraph and the residual network
     H = build_auxiliary_node_connectivity(G)
     R = build_residual_network(H, "capacity")
     kwargs = {"flow_func": flow_func, "auxiliary": H, "residual": R}
 
-    # Pick a node with minimum degree
+    # Pick a node with minimum degree (in the simple graph).
     # Node connectivity is bounded by degree.
-    v, K = min(G.degree(), key=itemgetter(1))
+    v = min(G, key=lambda u: len(neighbors(u)))
+    K = len(neighbors(v))
     # compute local node connectivity with all its non-neighbors nodes
     for w in set(G) - set(neighbors(v)) - {v}:
         kwargs["cutoff"] = K
         K = min(K, local_node_connectivity(G, v, w, **kwargs))
     # Also for non adjacent pairs of neighbors of v
-    for x, y in iter_func(neighbors(v), 2):
+    for x, y in itertools.combinations(neighbors(v), 2):
         if y in G[x]:
             continue
         kwargs["cutoff"] = K
         K = min(K, local_node_connectivity(G, x, y, **kwargs))
 
+    return K
+
+
+def _digraph_node_connectivity(G, flow_func=None):
+    """Node connectivity of a strongly connected digraph G.
+
+    Every minimum node cut S leaves a node v outside S as long as at least
+    `|S| + 1` nodes are examined. For such a node v, some node w outside S
+    is not reachable from v or cannot reach v in G - S, so the local node
+    connectivity of (v, w) or of (w, v) equals |S|. Hence it suffices to
+    examine the first K + 1 nodes, with K the current best bound, and to
+    compute both orderings of each pair that is not joined by an arc in
+    that ordering.
+    """
+    nodes = list(G)
+
+    # Upper bound: the out-degree or in-degree of any node (self-loops
+    # and parallel arcs excluded) bounds the connectivity, and so does n - 1.
+    K = len(nodes) - 1
+    for v in nodes:
+        K = min(
+            K,
+            len(set(G.successors(v)) - {v}),
+            len(set(G.predecessors(v)) - {v}),
+        )
+
+    H = build_auxiliary_node_connectivity(G)
+    R = build_residual_network(H, "capacity")
+    kwargs = {"flow_func": flow_func, "auxiliary": H, "residual": R}
+
+    for i, v in enumerate(nodes):
+        if i > K:
+            break
+        for w in nodes:
+            if w == v:
+                continue
+            if not G.has_edge(v, w):
+                kwargs["cutoff"] = K
+                K = min(K, local_node_connectivity(G, v, w, **kwargs))
+            if not G.has_edge(w, v):
+                kwargs["cutoff"] = K
+                K = min(K, local_node_connectivity(G, w, v, **kwargs))
     return K
 
 
