@@ -3,7 +3,6 @@ Flow based connectivity algorithms
 """
 
 import itertools
-from operator import itemgetter
 
 import networkx as nx
 
@@ -308,41 +307,65 @@ def node_connectivity(G, s=None, t=None, flow_func=None):
 
     # Global node connectivity
     if G.is_directed():
-        if not nx.is_weakly_connected(G):
+        if not nx.is_strongly_connected(G):
             return 0
-        iter_func = itertools.permutations
-        # It is necessary to consider both predecessors
-        # and successors for directed graphs
-
-        def neighbors(v):
-            return itertools.chain.from_iterable([G.predecessors(v), G.successors(v)])
-
-    else:
-        if not nx.is_connected(G):
-            return 0
-        iter_func = itertools.combinations
-        neighbors = G.neighbors
+    elif not nx.is_connected(G):
+        return 0
 
     # Reuse the auxiliary digraph and the residual network
     H = build_auxiliary_node_connectivity(G)
     R = build_residual_network(H, "capacity")
     kwargs = {"flow_func": flow_func, "auxiliary": H, "residual": R}
 
-    # Pick a node with minimum degree
-    # Node connectivity is bounded by degree.
-    v, K = min(G.degree(), key=itemgetter(1))
-    # compute local node connectivity with all its non-neighbors nodes
-    for w in set(G) - set(neighbors(v)) - {v}:
-        kwargs["cutoff"] = K
-        K = min(K, local_node_connectivity(G, v, w, **kwargs))
-    # Also for non adjacent pairs of neighbors of v
-    for x, y in iter_func(neighbors(v), 2):
-        if y in G[x]:
-            continue
+    # Node connectivity is bounded by the size of the neighborhood of a node.
+    cut, pairs = _node_connectivity_pairs(G)
+    K = len(cut)
+    for x, y in pairs:
         kwargs["cutoff"] = K
         K = min(K, local_node_connectivity(G, x, y, **kwargs))
 
     return K
+
+
+def _node_connectivity_pairs(G):
+    """Returns a trivial node cut of G and the pairs of nodes to check.
+
+    Following algorithm 11 in [1]_, the node connectivity of G is the minimum
+    of the size of the returned cut and the local node connectivity of the
+    returned (ordered) pairs of non adjacent nodes. Self-loops and parallel
+    edges are ignored.
+
+    The cut is the neighborhood of a node `v` of minimum degree; for directed
+    graphs, its successors or its predecessors, whichever are fewer. The pairs
+    are `v` with each of its non neighbors (in both orders for directed
+    graphs) and the non adjacent pairs of neighbors of `v` (for directed
+    graphs, from a predecessor to a successor of `v`).
+
+    References
+    ----------
+    .. [1] Abdol-Hossein Esfahanian. Connectivity Algorithms.
+        http://www.cse.msu.edu/~cse835/Papers/Graph_connectivity_revised.pdf
+
+    """
+    directed = G.is_directed()
+    if directed:
+        succ = {n: set(G.successors(n)) - {n} for n in G}
+        pred = {n: set(G.predecessors(n)) - {n} for n in G}
+    else:
+        succ = pred = {n: set(G.neighbors(n)) - {n} for n in G}
+
+    v = min(G, key=lambda n: min(len(succ[n]), len(pred[n])))
+    cut = min(succ[v], pred[v], key=len)
+
+    others = set(G) - {v}
+    pairs = [(v, w) for w in others - succ[v]]
+    if directed:
+        pairs.extend((w, v) for w in others - pred[v])
+        neighbor_pairs = itertools.product(pred[v], succ[v])
+    else:
+        neighbor_pairs = itertools.combinations(succ[v], 2)
+    pairs.extend((x, y) for x, y in neighbor_pairs if x != y and y not in succ[x])
+    return cut, pairs
 
 
 @nx._dispatchable
